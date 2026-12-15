@@ -139,7 +139,7 @@ function finance(){
  `<div class="now"><h2>Moneybird</h2>${mb?`<p>Alleen lezen. Bekijk de rekeningen uit je administratie en het aantal mutaties van deze maand.</p>${btn('Vernieuwen',async()=>{try{moneyData=await api('/money',{});render()}catch{toast('Controleer je Moneybird-toegang.')}},'solid')}`:'<p>Nog niet gekoppeld. Hier komen je zakelijke rekeningen en het aantal mutaties per maand.</p>'}</div>`+(moneyData?card(moneyData.accounts.map(([n,c])=>row(n,c)).join(''))+`<p>${moneyData.count} mutaties deze maand in de API-respons.</p>`:'')
 }
 function options(){
- modal('Instellingen',`<p>Testomgeving · ${ai?'AI-coach beschikbaar':'Basiscoach met vaste opdrachten. Voor vrije gesprekken is OPENAI_API_KEY nodig in Railway.'}</p>`+field('shop','Standaardwinkel',s.defaultShop==='Nog kiezen'?'':s.defaultShop,'text','placeholder="Vraag per product"')+`<label><input name="listen" type="checkbox" ${s.single?'':'checked'}>Na antwoord weer luisteren</label><p>Je browser kan audio verwerken via een externe spraakdienst. ${ai?'Bij vrije vragen gaan de laatste berichten en huidige taak naar OpenAI.':''}</p>${btn('Gesprek wissen',()=>{s.chat=[];$('#reply').textContent='';$('#follow').innerHTML='';change();dialog.close()})}${btn('Uitloggen',()=>{delete localStorage.vytlKey;location.reload()})}`,v=>{s.single=!v.listen;s.defaultShop=normalize(v.shop)||'Nog kiezen';change()})
+ modal('Instellingen',`<p>Testomgeving · ${ai?'AI-coach beschikbaar':'Basiscoach met vaste opdrachten. Voor vrije gesprekken is OPENAI_API_KEY nodig in Railway.'}</p>`+field('shop','Standaardwinkel',s.defaultShop==='Nog kiezen'?'':s.defaultShop,'text','placeholder="Vraag per product"')+`<label><input name="listen" type="checkbox" ${s.single?'':'checked'}>Na antwoord weer luisteren</label><p>Bij live gesprekken gaan je audio en opgevraagde VYTL-gegevens naar OpenAI. ${ai?'Bij vrije vragen gaan de laatste berichten en huidige taak naar OpenAI.':''}</p>${btn('Gesprek wissen',()=>{s.chat=[];$('#reply').textContent='';$('#follow').innerHTML='';change();dialog.close()})}${btn('Uitloggen',()=>{delete localStorage.vytlKey;location.reload()})}`,v=>{s.single=!v.listen;s.defaultShop=normalize(v.shop)||'Nog kiezen';change()})
 }
 $('#options').onclick=options
 let proposed
@@ -179,6 +179,109 @@ function answer(input){
 
 
 let active=false,recognition,busy=false,turn=0
+let live=null
+async function startRealtime(){
+ const call=live={audio:new Audio(),abort:new AbortController()}
+ const current=()=>live===call
+ active=true;turn++;proposed=null
+ $('#follow').innerHTML=''
+ $('#reply').textContent='Je praat met de AI-coach van OpenAI. Tik nogmaals om te stoppen.'
+ status('Microfoon starten…')
+ function fail(message){
+  if(!current())return
+  stop();status('Opnieuw proberen?');$('#reply').textContent=message
+ }
+ function timeout(ms,message){
+  clearTimeout(call.timer)
+  call.timer=setTimeout(()=>fail(message),ms)
+ }
+ const idle=()=>timeout(90000,'Het gesprek is na 90 seconden stilte gestopt.')
+ try{
+  if(!navigator.mediaDevices?.getUserMedia||!window.RTCPeerConnection)return fail('Deze browser ondersteunt geen live audio. Gebruik het tekstvak.')
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})
+  if(!current()){stream.getTracks().forEach(t=>t.stop());return}
+  call.stream=stream
+  status('Verbinden…')
+  timeout(25000,'Verbinding met de coach duurt te lang. Probeer opnieuw.')
+  const pc=call.pc=new RTCPeerConnection()
+  const track=stream.getAudioTracks()[0]
+  track.onended=()=>fail('De microfoon is losgekoppeld.')
+  pc.addTrack(track,stream)
+  pc.ontrack=ev=>{
+   if(!current())return
+   call.audio.srcObject=ev.streams[0]||new MediaStream([ev.track])
+   call.audio.play().catch(()=>fail('Sta geluidsweergave toe in Arc en probeer opnieuw.'))
+  }
+  pc.onconnectionstatechange=()=>{
+   if(['failed','disconnected','closed'].includes(pc.connectionState))fail('De audioverbinding is verbroken. Tik om opnieuw te verbinden.')
+  }
+  const dc=pc.createDataChannel('oai-events')
+  dc.onclose=dc.onerror=()=>fail('De verbinding met de coach is gesloten.')
+  const send=data=>dc.send(JSON.stringify(data))
+  const handled=new Set()
+  dc.onmessage=async({data})=>{
+   if(!current())return
+   try{
+    const event=JSON.parse(data)
+    idle()
+    switch(event.type){
+     case 'session.created':status('Ik luister…');break
+     case 'input_audio_buffer.speech_started':status('Ik luister…');break
+     case 'input_audio_buffer.speech_stopped':status('Even denken…');break
+     case 'output_audio_buffer.started':status('Ik antwoord…');break
+     case 'response.output_audio_transcript.delta':
+      if(call.item!==event.item_id){call.item=event.item_id;$('#reply').textContent=''}
+      $('#reply').textContent+=event.delta
+      $('#reply').scrollTop=$('#reply').scrollHeight
+      break
+     case 'output_audio_buffer.stopped':
+      if(s.single)stop();else status('Ik luister…')
+      break
+     case 'error':return fail('OpenAI kon het gesprek niet voortzetten. Probeer opnieuw.')
+     case 'response.done':{
+      const response=event.response
+      if(response.status==='failed')return fail('OpenAI kon geen antwoord geven. Controleer je API-tegoed en toegang tot Realtime.')
+      if(response.status!=='completed')return
+      const calls=response.output.filter(x=>x.type==='function_call'&&!handled.has(x.call_id))
+      if(!calls.length)return
+      for(const action of calls){
+       if(!current()||blocked)return
+       handled.add(action.call_id)
+       let result='Opdracht niet herkend. Vraag om verduidelijking.'
+       const input=JSON.parse(action.arguments).opdracht
+       if(action.name==='vytl'&&typeof input==='string'&&input.length<=700&&!accountQuestion(input)){
+        offset=0;render()
+        result=answer(input)||result
+        change();await saveChain
+       }
+       if(!current()||blocked)return
+       send({type:'conversation.item.create',item:{type:'function_call_output',call_id:action.call_id,output:result}})
+      }
+      send({type:'response.create'})
+     }
+    }
+   }catch{fail('De coach kon je opdracht niet verwerken. Controleer je lijst of planning.')}
+  }
+  await pc.setLocalDescription(await pc.createOffer())
+  if(!current())return
+  const r=await fetch('/realtime',{method:'POST',headers:{'X-Key':token,'Content-Type':'application/json'},body:JSON.stringify({sdp:pc.localDescription.sdp}),signal:call.abort.signal})
+  const result=await r.json()
+  if(!current())return
+  if(!r.ok)return fail(result.reason==='quota'?'Controleer je OpenAI API-tegoed.':r.status===429?'Te veel aanvragen. Probeer het over een minuut opnieuw.':result.reason==='openai'?'OpenAI weigerde de verbinding. Controleer de API-sleutel en toegang tot Realtime.':r.status===401?'Log opnieuw in bij VYTL.':'De coach is tijdelijk niet bereikbaar.')
+  await pc.setRemoteDescription({type:'answer',sdp:result.sdp})
+ }catch(err){
+  fail(({NotAllowedError:'Geef deze site in Arc toegang tot de microfoon. Controleer ook Systeeminstellingen → Privacy en beveiliging → Microfoon → Arc.',NotFoundError:'Geen microfoon gevonden.',NotReadableError:'De microfoon is niet beschikbaar. Controleer je invoerapparaat.'})[err.name]||'Live audio kon niet starten. Controleer je verbinding en probeer opnieuw.')
+ }
+}
+function closeRealtime(){
+ const call=live
+ live=null
+ if(!call)return
+ clearTimeout(call.timer);call.abort.abort()
+ call.stream?.getTracks().forEach(t=>t.stop())
+ call.pc?.close();call.audio.pause();call.audio.srcObject=null
+}
+window.addEventListener('pagehide',stop)
 function voiceHelp(reason,followup=false){
  stop()
  if(followup&&['no-speech','end','aborted'].includes(reason)){status('Verder praten?');return}
@@ -196,8 +299,8 @@ function voiceHelp(reason,followup=false){
  $('#reply').textContent=hints[reason]||'Spraak gestopt ('+reason+'). Tik om opnieuw te beginnen.'
  $('#follow').innerHTML=btn('Opnieuw',()=>$('#speak').click(),'chip')+btn('Tekst invoeren',()=>$('#say input').focus(),'chip')
 }
-function status(msg){$('#prompt').textContent=msg;$('#status').textContent=active?'TIK OM TE STOPPEN':ai?'AI-COACH':'BASISCOACH';$('#speak').classList.toggle('live',active);$('#speak').ariaLabel=active?'Stop gesprek':'Praat met je coach'}
-function stop(){turn++;active=false;recognition?.abort();recognition=null;window.speechSynthesis?.cancel();status('Praat met me')}
+function status(msg){$('#prompt').textContent=msg;$('#status').textContent=active?'TIK OM TE STOPPEN':ai?'OPENAI · REALTIME':'BASISCOACH';$('#speak').classList.toggle('live',active);$('#speak').ariaLabel=active?'Stop gesprek':'Praat met je coach'}
+function stop(){closeRealtime();turn++;active=false;recognition?.abort();recognition=null;window.speechSynthesis?.cancel();status('Praat met me')}
 function listen(followup=false){
  if(!active)return
  const id=turn
@@ -221,6 +324,7 @@ function speak(text,id){
  speechSynthesis.speak(u)
 }
 async function talk(input){
+ if(live)stop()
  if(busy||!input.trim()||blocked)return
  if(/^(stop|stop gesprek|dank je wel)$/.test(normalize(input))){stop();return}
  busy=true;const id=turn;offset=0;render();status('Even denken…')
@@ -246,7 +350,7 @@ async function talk(input){
  $('#reply').textContent=reply;$('#reply').scrollTop=0;status('Praat met me');speak(reply,id)
 }
 $('#say').onsubmit=ev=>{ev.preventDefault();if(busy)return;stop();const el=$('#say input');talk(el.value);el.value=''}
-$('#speak').onclick=()=>{if(active)return stop();if(!voices)return voiceHelp('unsupported');if(!busy){active=true;turn++;listen()}}
+$('#speak').onclick=()=>{if(active)return stop();if(busy||blocked)return;if(ai)return startRealtime();if(!voices)return voiceHelp('unsupported');if(!busy){active=true;turn++;listen()}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(s&&!busy&&!dialog.open)render()})
 setInterval(()=>{if(s&&!dialog.open&&!document.hidden&&!busy)render()},60000)
 if(token)load().catch(login);else login()
