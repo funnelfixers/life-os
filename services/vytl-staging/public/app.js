@@ -1,4 +1,4 @@
-import {key,clock,minutes,hh,uid,initial,plan,normalize,parse,display,remember,grocery,command} from './core.js'
+import {cents,accountQuestion,key,clock,minutes,hh,uid,initial,plan,normalize,parse,display,remember,grocery,command} from './core.js'
 
 const $=q=>document.querySelector(q),e=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 let token=localStorage.vytlKey||'',s,rev,ai,mb,page=0,date=key(),offset=0,now,blocks,rest,saveChain=Promise.resolve(),blocked=false
@@ -99,8 +99,44 @@ function shopping(){
  (bought.length?`<details><summary>Gekocht · ${bought.length}</summary>${card(bought.map(item).join(''))}</details>`:'')+`<div class="line"><h3>Recepten</h3>${btn('＋ Recept',()=>recipe(),'chip')}</div>`+card(s.recipes.map(r=>row(r.name,r.portions+' personen · '+r.items.length+' ingrediënten',()=>recipe(r),btn('Op lijst',()=>addRecipe(r),'chip'))).join(''))
 }
 let moneyData
+const euro=n=>new Intl.NumberFormat('nl-NL',{style:'currency',currency:'EUR'}).format(n/100)
+const accounts={
+ own:['Persoonlijke rekening','Nog te betalen deze maand','Eigen bestedingsruimte'],
+ shared:['Gezamenlijke rekening','Nog te betalen voor het huishouden','Huishoudgeld over'],
+ save:['Spaarrekening','Spaardoel','Nog te sparen']
+}
+const balances={}
+function detail(k){
+ const a=balances[k]
+ if(!a)return 'Nog geen testsaldo'
+ if(a.reserve==null)return 'Handmatig ingevuld'
+ const diff=a.balance-a.reserve
+ if(k==='save')return diff>=0?'Spaardoel bereikt':accounts[k][2]+' · '+euro(-diff)
+ return (diff<0?'Tekort':accounts[k][2])+' · '+euro(Math.abs(diff))
+}
+function editAccount(k){
+ const a=balances[k],fmt=n=>n==null?'':(n/100).toFixed(2).replace('.',',')
+ const input=(key,title,val)=>field(key,title,fmt(val),'text','inputmode="decimal" placeholder="0,00" autocomplete="off"')
+ modal(accounts[k][0],'<p>Gebruik testbedragen. Deze invoer blijft alleen op dit scherm tot je de pagina vernieuwt.</p>'+input('balance','Saldo in euro',a?.balance)+input('reserve',accounts[k][1]+' (optioneel)',a?.reserve)+(a?btn('Bedragen wissen',()=>{delete balances[k];clearMoney();dialog.close()},'remove'):''),v=>{
+ const balance=cents(v.balance),reserve=cents(v.reserve)
+ if(balance==null)throw Error('Vul een saldo in.')
+ if(reserve!=null&&reserve<0)throw Error('Vul een positief bedrag in of laat het tweede veld leeg.')
+ balances[k]={balance,reserve};clearMoney()
+ },'Toepassen')
+}
+function clearMoney(){
+ stop();$('#reply').textContent='Vraag me naar je persoonlijke rekening, huishoudgeld of spaargeld.';$('#follow').innerHTML='';render()
+}
+function financeReply(k){
+ const x=balances[k]
+ if(!x)return 'Er is nog geen testsaldo voor je '+accounts[k][0].toLowerCase()+'. Vul dit in bij Geld.'
+ return accounts[k][0]+', testsaldo '+euro(x.balance)+'. '+(x.reserve==null?'':detail(k)+'.')
+}
 function finance(){
- return `<h1>Geld</h1><div class="now"><h2>Moneybird</h2>${mb?`<p>Alleen lezen. Bekijk de rekeningen uit je administratie en het aantal mutaties van deze maand.</p>${btn('Vernieuwen',async()=>{try{moneyData=await api('/money',{});render()}catch{toast('Controleer je Moneybird-toegang.')}},'solid')}`:'<p>Nog niet gekoppeld. Hier komen je zakelijke rekeningen en het aantal mutaties per maand.</p>'}</div>`+(moneyData?card(moneyData.accounts.map(([n,c])=>row(n,c)).join(''))+`<p>${moneyData.count} mutaties deze maand in de API-respons.</p>`:'')+'<h3>Privérekening</h3><p>Je privérekening staat los van je boekhouding. Er is nog geen bankkoppeling actief.</p>'
+ const personal=Object.keys(accounts).map(k=>row(accounts[k][0],detail(k),()=>editAccount(k),btn(balances[k]?euro(balances[k].balance):'Invullen',()=>editAccount(k),'chip','Bewerk '+accounts[k][0]))).join('')
+ return '<h1>Geld</h1><div class="line"><h2>ING · Privé</h2><small>Niet gekoppeld</small></div>'+card(personal)+
+ '<p>Alleen testbedragen. Je eigen bestedingsruimte is je persoonlijke saldo min de opgegeven kosten. Gezamenlijk geld en spaargeld blijven apart.</p><h3>Zakelijk</h3>'+
+ `<div class="now"><h2>Moneybird</h2>${mb?`<p>Alleen lezen. Bekijk de rekeningen uit je administratie en het aantal mutaties van deze maand.</p>${btn('Vernieuwen',async()=>{try{moneyData=await api('/money',{});render()}catch{toast('Controleer je Moneybird-toegang.')}},'solid')}`:'<p>Nog niet gekoppeld. Hier komen je zakelijke rekeningen en het aantal mutaties per maand.</p>'}</div>`+(moneyData?card(moneyData.accounts.map(([n,c])=>row(n,c)).join(''))+`<p>${moneyData.count} mutaties deze maand in de API-respons.</p>`:'')
 }
 function options(){
  modal('Instellingen',`<p>Testomgeving · ${ai?'AI-coach beschikbaar':'Basiscoach met vaste opdrachten. Voor vrije gesprekken is OPENAI_API_KEY nodig in Railway.'}</p>`+field('shop','Standaardwinkel',s.defaultShop==='Nog kiezen'?'':s.defaultShop,'text','placeholder="Vraag per product"')+`<label><input name="listen" type="checkbox" ${s.single?'':'checked'}>Na antwoord weer luisteren</label><p>Je browser kan audio verwerken via een externe spraakdienst. ${ai?'Bij vrije vragen gaan de laatste berichten en huidige taak naar OpenAI.':''}</p>${btn('Gesprek wissen',()=>{s.chat=[];$('#reply').textContent='';$('#follow').innerHTML='';change();dialog.close()})}${btn('Uitloggen',()=>{delete localStorage.vytlKey;location.reload()})}`,v=>{s.single=!v.listen;s.defaultShop=normalize(v.shop)||'Nog kiezen';change()})
@@ -189,6 +225,12 @@ async function talk(input){
  if(/^(stop|stop gesprek|dank je wel)$/.test(normalize(input))){stop();return}
  busy=true;const id=turn;offset=0;render();status('Even denken…')
  $('#reply').textContent=input;$('#follow').innerHTML=''
+ const account=accountQuestion(input)
+ if(account){
+  proposed=null;page=3;render();busy=false
+  const result=financeReply(account)
+  $('#reply').textContent=result;status('Praat met me');speak(result,id);return
+ }
  s.chat.push({role:'user',text:input});s.chat=s.chat.slice(-12)
  let reply
  try{

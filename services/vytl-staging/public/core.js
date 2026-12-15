@@ -65,3 +65,20 @@ export function command(raw){
  a=a.replace(/ bij (?:de )?(.+)$/,(_,v)=>{shop=v;return ''})
  return {items:a.split(/\s+en\s+|,(?!\d)/).map(v=>v.trim()).filter(Boolean),shop,remove}
 }
+
+export function cents(value) {
+ const clean=value.trim().replace(/^€\s*/, '')
+ if(!clean)return null
+ if(!/^-?(?:\d{1,10}|\d{1,3}(?:\.\d{3}){1,2})(?:,\d{1,2})?$|^-?\d{1,10}\.\d{1,2}$/.test(clean))
+   throw Error('Vul een bedrag in zoals 1.250,50.')
+ const n=/\.\d{1,2}$/.test(clean)?clean:clean.replaceAll('.','').replace(',','.')
+ return Math.round(Number(n)*100)
+}
+export function accountQuestion(q) {
+ q=normalize(q)
+ if(!/saldo|hoeveel|wat staat|wat heb|kan ik.*besteden/.test(q))return ''
+ if(/spaarrekening|spaargeld|gespaard|spaardoel/.test(q))return 'save'
+ if(/gezamenlijk|huishoudgeld|huishoudrekening|onze rekening/.test(q))return 'shared'
+ if(/vrij te besteden|kan ik.*besteden|bestedingsruimte|persoonlijk|privérekening|priverekening|eigen rekening/.test(q))return 'own'
+ return ''
+}
