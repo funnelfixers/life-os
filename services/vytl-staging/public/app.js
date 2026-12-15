@@ -100,7 +100,7 @@ function shopping(){
 }
 let moneyData
 function finance(){
- return `<h1>Geld</h1><div class="now"><h2>Moneybird</h2>${mb?`<p>Alleen lezen. Bekijk de rekeningen uit je administratie en het aantal mutaties van deze maand.</p>${btn('Vernieuwen',async()=>{try{moneyData=await api('/money',{});render()}catch{toast('Controleer je Moneybird-toegang.')}},'solid')}`:'<p>Nog niet gekoppeld. Stel MONEYBIRD_ADMIN_ID en MONEYBIRD_TOKEN in op de testservice. Gebruik alleen een testadministratie.</p>'}</div>`+(moneyData?card(moneyData.accounts.map(([n,c])=>row(n,c)).join(''))+`<p>${moneyData.count} mutaties deze maand in de API-respons.</p>`:'')+'<h3>Bankrekening</h3><p>Rekeningen die in Moneybird staan verschijnen na het koppelen. Een rechtstreekse bankverbinding is nog niet actief.</p>'
+ return `<h1>Geld</h1><div class="now"><h2>Moneybird</h2>${mb?`<p>Alleen lezen. Bekijk de rekeningen uit je administratie en het aantal mutaties van deze maand.</p>${btn('Vernieuwen',async()=>{try{moneyData=await api('/money',{});render()}catch{toast('Controleer je Moneybird-toegang.')}},'solid')}`:'<p>Nog niet gekoppeld. Hier komen je zakelijke rekeningen en het aantal mutaties per maand.</p>'}</div>`+(moneyData?card(moneyData.accounts.map(([n,c])=>row(n,c)).join(''))+`<p>${moneyData.count} mutaties deze maand in de API-respons.</p>`:'')+'<h3>Privérekening</h3><p>Je privérekening staat los van je boekhouding. Er is nog geen bankkoppeling actief.</p>'
 }
 function options(){
  modal('Instellingen',`<p>Testomgeving · ${ai?'AI-coach beschikbaar':'Basiscoach met vaste opdrachten. Voor vrije gesprekken is OPENAI_API_KEY nodig in Railway.'}</p>`+field('shop','Standaardwinkel',s.defaultShop==='Nog kiezen'?'':s.defaultShop,'text','placeholder="Vraag per product"')+`<label><input name="listen" type="checkbox" ${s.single?'':'checked'}>Na antwoord weer luisteren</label><p>Je browser kan audio verwerken via een externe spraakdienst. ${ai?'Bij vrije vragen gaan de laatste berichten en huidige taak naar OpenAI.':''}</p>${btn('Gesprek wissen',()=>{s.chat=[];$('#reply').textContent='';$('#follow').innerHTML='';change();dialog.close()})}${btn('Uitloggen',()=>{delete localStorage.vytlKey;location.reload()})}`,v=>{s.single=!v.listen;s.defaultShop=normalize(v.shop)||'Nog kiezen';change()})
@@ -143,9 +143,26 @@ function answer(input){
 
 
 let active=false,recognition,busy=false,turn=0
+function voiceHelp(reason,followup=false){
+ stop()
+ if(followup&&['no-speech','end','aborted'].includes(reason)){status('Verder praten?');return}
+ const hints={
+ 'not-allowed':'Geef VYTL toegang tot de microfoon in je browser en controleer de microfoonrechten van je apparaat.',
+ 'service-not-allowed':'Je browser staat de spraakdienst niet toe. Probeer dicteren via je toetsenbord.',
+ 'audio-capture':'Geen microfoonsignaal. Controleer je invoerapparaat en sluit andere opname-apps.',
+ 'network':'De spraakdienst van je browser is niet bereikbaar. Controleer je verbinding of gebruik toetsenborddicteren.',
+ 'language-not-supported':'Deze browser ondersteunt geen Nederlandse spraakherkenning. Gebruik toetsenborddicteren.',
+ 'no-speech':'Geen spraak gehoord. Wacht tot je “Ik luister” ziet en spreek dan.',
+ 'unsupported':'Deze browser heeft geen spraakherkenning. Dicteer via je toetsenbord in het tekstvak.',
+ 'end':'De spraakdienst stopte zonder tekst. Probeer opnieuw of dicteer in het tekstvak.'
+ }
+ status('Spraak gepauzeerd')
+ $('#reply').textContent=hints[reason]||'Spraak gestopt ('+reason+'). Tik om opnieuw te beginnen.'
+ $('#follow').innerHTML=btn('Opnieuw',()=>$('#speak').click(),'chip')+btn('Tekst invoeren',()=>$('#say input').focus(),'chip')
+}
 function status(msg){$('#prompt').textContent=msg;$('#status').textContent=active?'TIK OM TE STOPPEN':ai?'AI-COACH':'BASISCOACH';$('#speak').classList.toggle('live',active);$('#speak').ariaLabel=active?'Stop gesprek':'Praat met je coach'}
 function stop(){turn++;active=false;recognition?.abort();recognition=null;window.speechSynthesis?.cancel();status('Praat met me')}
-function listen(){
+function listen(followup=false){
  if(!active)return
  const id=turn
  try{
@@ -153,17 +170,17 @@ function listen(){
  let heard=false
  r.onstart=()=>{if(turn===id)status('Ik luister…')}
  r.onresult=ev=>{if(turn!==id||heard)return;heard=true;r.stop();talk(ev.results[0][0].transcript)}
- r.onerror=ev=>{if(turn!==id||heard)return;stop();toast(ev.error==='not-allowed'?'Geef je browser microfoontoegang.':'Ik hoorde je niet goed. Tik om opnieuw te praten.')}
- r.onend=()=>{if(!heard&&turn===id)stop()}
+ r.onerror=ev=>{if(turn!==id||heard)return;voiceHelp(ev.error,followup)}
+ r.onend=()=>{if(!heard&&turn===id)voiceHelp('end',followup)}
  r.start()
- }catch{stop();toast('Spraak niet beschikbaar. Gebruik het toetsenbord.')}
+ }catch(err){voiceHelp(err.name,followup)}
 }
 function speak(text,id){
  if(!active||id!==turn)return
  if(!window.speechSynthesis){stop();return}
  status('Ik antwoord…')
  const u=new SpeechSynthesisUtterance(text);u.lang='nl-NL';u.rate=1.07
- u.onend=()=>{if(id===turn){if(s.single||dialog.open)stop();else setTimeout(()=>{if(turn===id)listen()},300)}}
+ u.onend=()=>{if(id===turn){if(s.single||dialog.open)stop();else setTimeout(()=>{if(turn===id)listen(true)},600)}}
  u.onerror=()=>{if(id===turn)stop()}
  speechSynthesis.speak(u)
 }
@@ -187,7 +204,7 @@ async function talk(input){
  $('#reply').textContent=reply;$('#reply').scrollTop=0;status('Praat met me');speak(reply,id)
 }
 $('#say').onsubmit=ev=>{ev.preventDefault();if(busy)return;stop();const el=$('#say input');talk(el.value);el.value=''}
-$('#speak').onclick=()=>{if(active)return stop();if(!voices){toast('Gebruik het microfoontje op je toetsenbord.');return $('#say input').focus()}if(!busy){active=true;turn++;listen()}}
+$('#speak').onclick=()=>{if(active)return stop();if(!voices)return voiceHelp('unsupported');if(!busy){active=true;turn++;listen()}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else if(s&&!busy&&!dialog.open)render()})
 setInterval(()=>{if(s&&!dialog.open&&!document.hidden&&!busy)render()},60000)
 if(token)load().catch(login);else login()
